@@ -173,7 +173,7 @@ export type Subagent = {
   lastTool?: string;
   summary?: string;
 };
-export type WorkflowJob = { id: string; cron: string; prompt: string; title?: string; about?: string; last?: JobLast; tally?: { checks: number; runs: number; quiet: number; since: number }; nextRunAt: number; lastRunAt?: number | null; gate?: string; fresh?: boolean; model?: string; connectors?: string[]; lastCheckAt?: number | null; skips?: number; failures?: number; paused?: number | null };
+export type WorkflowJob = { id: string; cron: string; prompt: string; title?: string; about?: string; last?: JobLast; tally?: { checks: number; runs: number; quiet: number; since: number }; nextRunAt: number; tz?: string; lastRunAt?: number | null; gate?: string; fresh?: boolean; model?: string; connectors?: string[]; lastCheckAt?: number | null; skips?: number; failures?: number; paused?: number | null };
 export type FileEntry = { name: string; dir: boolean; size: number };
 export type FileList = { kind: 'dir'; path: string; entries: FileEntry[]; more: boolean };
 export type FileText = { kind: 'file'; path: string; size: number; text: string | null; binary: boolean; tooBig: boolean; mtime: number };
@@ -288,7 +288,7 @@ export type ProviderStatus = {
   caps?: EngineCaps;
   /** Signs in with an account of its own ("ChatGPT", "Google") instead of a key. */
   signIn?: string;
-  /** The address can be set (local servers, custom endpoints). Missing on an older server. */
+  /** The address can be set (local servers, custom endpoints). */
   editableUrl?: boolean;
   ready: boolean;
   status: string;
@@ -312,12 +312,12 @@ export type LoginMethod = { id: string; label: string; kind: 'terminal' | 'key' 
 export type CatalogEntry = { kind: ProviderKind; agent?: string; label: string; hint: string; vendor?: string; docs?: string; installed?: boolean; install?: string; multi: boolean; account?: boolean };
 /** `existing`: the providers already added, without their live status. */
 export type ProviderCatalog = { entries: CatalogEntry[]; existing: ProviderStub[]; admin: boolean; canEdit: boolean; server: boolean; shared: boolean };
-/** The provider signs in with an account of its own (Codex: ChatGPT, Antigravity: Google). Older servers: by kind. */
-export const signsIn = (p: Pick<ProviderStatus, 'kind' | 'signIn'>) => !!p.signIn || p.kind === 'codex' || p.kind === 'antigravity' || p.kind === 'acp';
+/** The provider signs in with an account of its own (Codex: ChatGPT, Antigravity: Google). */
+export const signsIn = (p: Pick<ProviderStatus, 'signIn'>) => !!p.signIn;
 /** The logo of a provider (Logo.tsx): its kind, or for an ACP agent the agent itself, so each looks different. */
 export const logoKey = (p: Pick<ProviderStatus, 'kind' | 'agent'>) => (p.kind === 'acp' && p.agent ? p.agent : p.kind);
-/** The person may change the provider's address. Older servers: by kind. */
-export const urlEditable = (p: Pick<ProviderStatus, 'kind' | 'editableUrl'>) => p.editableUrl ?? !['claude', 'openrouter', 'codex', 'antigravity', 'acp'].includes(p.kind);
+/** The person may change the provider's address. */
+export const urlEditable = (p: Pick<ProviderStatus, 'editableUrl'>) => !!p.editableUrl;
 export type Use = { provider: string; model: string } | null;
 /** `kind: 'remind'`: a reminder the agent suggests (`at`, see remindAtOf in when.ts); `reply` goes to the agent when it is due. */
 /** `GET`/`POST /api/github/app` (server/github.ts `GithubApp`). */
@@ -465,7 +465,7 @@ async function voice(wav: Blob, draft?: { before: string; after: string }): Prom
   return data as { id: string; seconds: number };
 }
 
-/** Settings › Dictation (server/routes/speech.ts). */
+/** Settings › Voice (server/routes/speech.ts). */
 export type SpeechWord = { term: string; aliases: string[]; learned?: boolean };
 export type SpeechSnippet = { cue: string; text: string };
 export type SpeechPrefs = {
@@ -507,7 +507,7 @@ export type SpeechStatus = {
   defaultPrompt: string;
 };
 
-/** A test recording through the person's speech engine (Settings › Dictation). */
+/** A test recording through the person's speech engine (Settings › Voice). */
 export type SpeechTestResult = { raw: string; text: string; ms: number; cleanupMs: number; engine: string; language?: string };
 async function speechTest(wav: Blob): Promise<SpeechTestResult> {
   if (viewOnly) throw new Error(VIEW_ONLY);
@@ -649,7 +649,7 @@ const rawApi = {
   serverDictationInstall: () => call<ServerDictationState>('POST', '/api/server-dictation', { action: 'install' }),
   /** The code this service runs and how far it is behind the newest Taskdesk (server/serverversion.ts). */
   version: () => call<VersionInfo & { mode: 'mac' | 'server'; channel?: UpdateChannel }>('GET', '/api/version'),
-  /** Settings › Updates and system › Versions: the Taskdesk version and channel of this server and of each device of the person (server/devices.ts). */
+  /** Settings › Maintenance › Versions: the Taskdesk version and channel of this server and of each device of the person (server/devices.ts). */
   devices: () => call<{ devices: SeenDevice[] }>('GET', '/api/devices'),
   /** The desktop app reports its own version and channel. */
   deviceSeen: (d: { kind: 'desktop'; id: string; name: string; version: string; build?: number | null; channel?: string | null }) => call<SeenDevice>('POST', '/api/devices/seen', d),
@@ -657,6 +657,14 @@ const rawApi = {
   setUpdateChannel: (channel: UpdateChannel) => call<VersionInfo & { mode: 'mac'; channel: UpdateChannel }>('POST', '/api/update-channel', { channel }),
   // A chat that hangs (a dead connection after sleep or a network change) must end, so the next load can run (#1322).
   events: (id: string) => call<unknown>('GET', `/api/tasks/${id}/events`, undefined, EVENTS_TIMEOUT_MS).then((v) => asList<ChatEvent>(v, 'chat events')),
+  /** Only the chat's end, for loading a chat ahead (web/chattail.ts); `older` > 0: the whole chat is longer. */
+  eventsTail: (id: string, n: number) =>
+    call<unknown>('GET', `/api/tasks/${id}/events?tail=${n}`, undefined, EVENTS_TIMEOUT_MS).then((v) => {
+      // A service from before `tail` sends the whole chat as a list.
+      if (Array.isArray(v)) return { events: asList<ChatEvent>(v, 'chat events'), older: 0 };
+      const o = (v ?? {}) as { events?: unknown; older?: unknown };
+      return { events: asList<ChatEvent>(o.events, 'chat events'), older: typeof o.older === 'number' ? o.older : 0 };
+    }),
   /** Export as Markdown: the server renders the chat (web/exportmd.ts) and this saves it as a .md file. */
   exportMarkdown: async (id: string) => {
     const res = await fetch(`/api/tasks/${encodeURIComponent(id)}/export.md`, { headers: { 'x-taskdesk': '1' } });
@@ -808,8 +816,9 @@ const rawApi = {
   moveJob: (id: string, jobId: string, to: string) => call('POST', `/api/tasks/${id}/move-job`, { jobId, to }),
   nameJob: (id: string, jobId: string, title: string) => call('POST', `/api/tasks/${id}/name-job`, { jobId, title }),
   /** A new time for a scheduled job (the Scheduled page's Edit schedule): a 5-field cron, local time; the same checks as a new job. */
-  // `tz`: the new time is read on this app's wall clock (server/cronzone.ts, #1170), like a reminder's (#949).
-  cronJob: (id: string, jobId: string, cron: string) => call('POST', `/api/tasks/${id}/name-job`, { jobId, cron, tz: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  // A new time uses this app's wall clock; Undo can restore the old zone (null means follow the person's zone).
+  cronJob: (id: string, jobId: string, cron: string, tz: string | null = Intl.DateTimeFormat().resolvedOptions().timeZone) =>
+    call('POST', `/api/tasks/${id}/name-job`, { jobId, cron, tz }),
   /** A Bot's work list: its one-off items (Backlog, In progress, Done) and its routines with their last run. */
   work: (id: string) => call<{ work: WorkItem[]; routines: { id: string; title: string | null; about: string | null; cron: string; nextRunAt: number | null; lastRunAt: number | null; last: JobLast | null; paused: boolean }[] }>('GET', `/api/tasks/${id}/work`),
   /** Add (no id: title needed), change (id + the fields to change; "" clears note, from, url) or remove (id + remove: true) one work item. */
@@ -1036,6 +1045,11 @@ const rawApi = {
   /** Working tasks in their own tab (each person's own, every device; off = one Active tab). Returns the new state. */
   /** The person's favorite models (the model picker's stars), the whole list in order. `was`: the list before, only for
    *  Undo (undoapi.ts). */
+  /** Keybindings (Settings › Keybindings, web/keymap.ts): every action with its default and its keys now. Agents change a
+   *  key for the person with setKeybinding: keys like "⇧⌘J" or "G X" (the Mac's symbols), "" for no key, null for the default. */
+  keybindings: () => call<KeybindingList>('GET', '/api/keybindings'),
+  setKeybinding: (id: string, keys: string | null) => call<KeybindingList>('POST', '/api/keybindings', { id, keys }),
+  resetKeybindings: () => call<KeybindingList>('POST', '/api/keybindings', { reset: true }),
   setFavorites: (favorites: Favorite[], _was?: Favorite[]) => call<{ favorites: Favorite[] }>('POST', '/api/settings/favorites', { favorites }),
   setWorkingChip: (on: boolean) => call<{ on: boolean }>('POST', '/api/settings/working-chip', { on }).then((r) => r.on),
   /** Web Push of this browser (server/webpush.ts): the server's VAPID key, and whether this endpoint is subscribed. */
@@ -1136,6 +1150,8 @@ const rawApi = {
   // Published pages (server/publish.ts, like Conductor's Publish): a widget page made public by the person's click.
   published: (taskId: string) => call<{ available: boolean; pages: PublishedPage[] }>('GET', `/api/tasks/${taskId}/published`),
   publish: (taskId: string, event: string) => call<PublishedPage & { version: number; added: boolean }>('POST', `/api/tasks/${taskId}/publish`, { event }),
+  /** A widget page's preview address (server/widgetpreview.ts), for its Open in preview button. */
+  widgetPreview: (taskId: string, event: string) => call<{ url: string }>('POST', `/api/tasks/${taskId}/widget-preview`, { event }),
   unpublish: (key: string) => call<{ ok: boolean }>('DELETE', `/api/published/${encodeURIComponent(key)}`),
   // Multiplayer: my logins (connector sign-ins and stored keys, names only) from any device.
   logins: () => call<LoginsPage>('GET', '/api/logins'),
@@ -1373,7 +1389,8 @@ export type MemoryState = { mode: MemoryMode; setting: MemoryMode; dir: string; 
 export type Language = 'en' | 'de';
 /** The order of the person's subscriptions (Claude, ChatGPT, Google) for Automatic and when one runs out (server/fallback.ts). */
 export type Fallback = { by: 'order' | 'room'; order: string[] };
-export type Settings = { /** where new tasks with the Automatic folder start when the prompt names no project (`~/…`; server/folderpick.ts) */ defaultFolder?: string | null; fallback?: Fallback; /** the person's time zone as their app reported it (server/cronzone.ts) */ timeZone?: string | null; name: string; onboardedAt: number | null; use: Use; keepAwake: boolean; awakeServer?: boolean; awakeComputerUse?: boolean; useMac?: UseMac; macTasks?: number | null; captchaOnComputer?: boolean; memory?: MemoryMode; onlyMine?: boolean; sameTask?: boolean; quietFyi?: boolean; smartOrder?: boolean; namesInAppLanguage?: boolean; bringToFront?: boolean; routeMode?: RouteMode; bots?: boolean; appsBoxClosed?: boolean; voice?: boolean; language?: Language; fullContext?: boolean; sidebar?: Sidebar; features?: FeatureSettings; gitSeen?: boolean; favorites?: Favorite[]; /** how long done to-dos stay on the board (web/issues.ts) */ doneWindow?: DoneWindow };
+export type KeybindingList = { keybindings: Record<string, string>; actions: { id: string; group: string; label: string; note?: string; default: string[]; keys: string[]; changed: boolean; fixed?: string; clashes: string[] }[] };
+export type Settings = { /** where new tasks with the Automatic folder start when the prompt names no project (`~/…`; server/folderpick.ts) */ defaultFolder?: string | null; fallback?: Fallback; /** the person's time zone as their app reported it (server/cronzone.ts) */ timeZone?: string | null; name: string; onboardedAt: number | null; use: Use; keepAwake: boolean; awakeServer?: boolean; awakeComputerUse?: boolean; useMac?: UseMac; macTasks?: number | null; captchaOnComputer?: boolean; memory?: MemoryMode; onlyMine?: boolean; sameTask?: boolean; quietFyi?: boolean; smartOrder?: boolean; namesInAppLanguage?: boolean; bringToFront?: boolean; routeMode?: RouteMode; bots?: boolean; appsBoxClosed?: boolean; voice?: boolean; language?: Language; fullContext?: boolean; sidebar?: Sidebar; features?: FeatureSettings; gitSeen?: boolean; favorites?: Favorite[]; /** how long done to-dos stay on the board (web/issues.ts) */ doneWindow?: DoneWindow; /** the person's own keys: action id → key text, "" no key (web/keymap.ts) */ keybindings?: Record<string, string> };
 /** A model the person starred in the model picker (server/settings.ts Favorite). */
 export type Favorite = { provider: string; model: string };
 export type ProjectFile = { id: string; name: string };

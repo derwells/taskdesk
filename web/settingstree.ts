@@ -9,7 +9,8 @@ import type { SettingsId, SettingsSection } from "./Settings.tsx";
 export type Platform = "web" | "ios" | "android";
 export type SpecEntry = { on: Platform[]; why?: string };
 export type SpecSection = SpecEntry & { id: string; label: string; group: string };
-export type SpecRow = SpecEntry & { label: string };
+/** A row without `on` is on every app. */
+export type SpecRow = { label: string; on?: Platform[]; why?: string };
 export type SpecGroup = { title: string; rows: SpecRow[]; on?: Platform[]; why?: string };
 export type SettingsSpec = {
   groups: string[];
@@ -18,7 +19,7 @@ export type SettingsSpec = {
   pages: Record<string, SpecGroup[]>;
 };
 
-/** Settings › Updates and system › Help › Privacy policy, the same page on every app. */
+/** Settings › App › Help › Privacy policy, the same page on every app. */
 export const PRIVACY_URL = "https://taskdesk.dev/privacy.html";
 
 export const SETTINGS_SPEC = spec as SettingsSpec;
@@ -36,8 +37,8 @@ export function specPage(page: string, p: Platform): { title: string; rows: stri
 }
 
 /** The web's translation key of a spec label where the plain English key means something else elsewhere
- *  ("Dictation" the section, "Keys" the API keys). Its English (before ##) is the spec label. */
-const KEY: Record<string, string> = { voice: "Dictation##settings section", secrets: "Keys##api keys" };
+ *  ("Voice" the section, "Keys" the API keys). Its English (before ##) is the spec label. */
+const KEY: Record<string, string> = { voice: "Voice##settings section", secrets: "Keys##api keys" };
 export const labelKey = (id: string, label: string) => KEY[id] ?? label;
 
 /** What the web adds to a spec section at run time: its own id (Connectors is `logins` with several people), a state,
